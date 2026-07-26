@@ -4,7 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"os"
 	"os/signal"
@@ -13,35 +13,47 @@ import (
 	"time"
 )
 
+var logger *slog.Logger
+
 func main() {
-	listenPort := flag.Int("port", 8888, "port to listen on (default: 8888)")
-	llmShutdown := flag.Bool("llm-shutdown", false, "shutdown after 3 seconds")
+
+	port := flag.Int("port", 8888, "port to listen on (default: 8888)")
+	llmShutdown := flag.Bool("llm-shutdown", false, "Stop after 3s")
+	verbose := flag.Bool("v", false, "enable verbose logging")
+	timeout := flag.Int("timeout", 300, "idle timeout in seconds (default: 300)")
 	flag.Parse()
 
-	scheduler := NewScheduler(service.NewDummyService())
+	if *verbose {
+		logger = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		slog.SetDefault(logger)
+	}
+	scheduler := service.NewScheduler(
+		service.NewDummyService(),
+		time.Duration(*timeout)*time.Second,
+	)
 
-	l, err := net.Listen("tcp", fmt.Sprintf(":%d", *listenPort))
+	l, err := net.Listen("tcp", fmt.Sprintf(":%d", *port))
 	if err != nil {
-		log.Fatalf("failed to listen on port %d: %v", *listenPort, err)
+		slog.Error("failed to listen", "port", *port, "error", err)
+		os.Exit(1)
 	}
 	defer l.Close()
 
 	if *llmShutdown {
-		log.Printf("llm-shutdown enabled, will shutdown after 3 seconds")
 		time.AfterFunc(3*time.Second, func() {
-			log.Printf("llm-shutdown: shutting down after 3 seconds")
+			slog.Info("3 seconds elapsed, shutting down")
 			l.Close()
 		})
 	}
 
-	log.Printf("tcp proxy listening on :%d", *listenPort)
+	slog.Info("listening", "port", *port)
 
 	// graceful shutdown on SIGINT/SIGTERM
-	sigch := make(chan os.Signal, 1)
-	signal.Notify(sigch, syscall.SIGINT, syscall.SIGTERM)
+	done := make(chan os.Signal, 1)
+	signal.Notify(done, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
-		sig := <-sigch
-		log.Printf("received %v, shutting down", sig)
+		value := <-done
+		slog.Info("received signal, shutting down", "signal", value)
 		l.Close()
 	}()
 
@@ -52,17 +64,16 @@ func main() {
 		}
 
 		// Ensure the service is running before accepting
-		t, err := scheduler.EnsureService()
+		t, err := scheduler.Connect()
 		if err != nil {
-			log.Printf("failed to start service: %v", err)
+			slog.Debug("failed to start service", "error", err)
 			client.Close()
 			continue
 		}
 
-		scheduler.ConnConnected()
 		go func(conn net.Conn) {
 			handleConnection(conn, t)
-			scheduler.ConnDisconnected()
+			scheduler.Disconnect()
 		}(client)
 	}
 }
@@ -72,12 +83,12 @@ func handleConnection(client net.Conn, target string) {
 
 	server, err := net.Dial("tcp", target)
 	if err != nil {
-		log.Printf("failed to connect to %s: %v", target, err)
+		slog.Error("failed to connect", "target", target, "error", err)
 		return
 	}
 	defer server.Close()
 
-	log.Printf("proxying %s <-> %s", client.RemoteAddr(), server.RemoteAddr())
+	slog.Debug("proxying", "client", client.RemoteAddr(), "server", server.RemoteAddr())
 
 	// bidirectional copy
 	ch := make(chan error, 2)
@@ -86,6 +97,6 @@ func handleConnection(client net.Conn, target string) {
 
 	err = <-ch
 	if err != nil && err != io.EOF {
-		log.Printf("copy error: %v", err)
+		slog.Debug("copy error", "error", err)
 	}
 }
