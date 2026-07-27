@@ -23,6 +23,9 @@ func main() {
 	llmShutdown := flag.Bool("llm-shutdown", false, "Stop after 3s")
 	verbose := flag.Bool("v", false, "enable verbose logging")
 	timeout := flag.Int("timeout", 300, "idle timeout in seconds (default: 300)")
+	start := flag.String("start", "", "command to start the service")
+	stop := flag.String("stop", "", "command to stop the service")
+	target := flag.String("target", "", "target address to connect to (e.g. localhost:7777)")
 	flag.Parse()
 
 	if *verbose {
@@ -30,7 +33,7 @@ func main() {
 		slog.SetDefault(logger)
 	}
 	scheduler := service.NewScheduler(
-		service.NewDummyService(),
+		service.NewStartStopService(*start, *stop, *target),
 		time.Duration(*timeout)*time.Second,
 	)
 
