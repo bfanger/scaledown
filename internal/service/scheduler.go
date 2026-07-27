@@ -20,7 +20,7 @@ func NewScheduler(s Service, timeout time.Duration) *Scheduler {
 	return &Scheduler{service: s, timeout: timeout}
 }
 
-func (s *Scheduler) Connect() (string, error) {
+func (s *Scheduler) Connect(ctx context.Context) (string, error) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
@@ -38,7 +38,7 @@ func (s *Scheduler) Connect() (string, error) {
 	var err error
 	slog.Debug("starting")
 
-	s.target, err = s.service.Start()
+	s.target, err = s.service.Start(ctx)
 	if err != nil {
 		return "", err
 	}

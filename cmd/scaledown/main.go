@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -8,9 +9,10 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"scaledown/internal/service"
 	"syscall"
 	"time"
+
+	"github.com/bfanger/scaledown/internal/service"
 )
 
 var logger *slog.Logger
@@ -63,8 +65,7 @@ func main() {
 			return // listener closed
 		}
 
-		// Ensure the service is running before accepting
-		t, err := scheduler.Connect()
+		target, err := scheduler.Connect(context.Background())
 		if err != nil {
 			slog.Debug("failed to start service", "error", err)
 			client.Close()
@@ -72,13 +73,13 @@ func main() {
 		}
 
 		go func(conn net.Conn) {
-			handleConnection(conn, t)
+			proxyRequests(conn, target)
 			scheduler.Disconnect()
 		}(client)
 	}
 }
 
-func handleConnection(client net.Conn, target string) {
+func proxyRequests(client net.Conn, target string) {
 	defer client.Close()
 
 	server, err := net.Dial("tcp", target)
@@ -90,7 +91,6 @@ func handleConnection(client net.Conn, target string) {
 
 	slog.Debug("proxying", "client", client.RemoteAddr(), "server", server.RemoteAddr())
 
-	// bidirectional copy
 	ch := make(chan error, 2)
 	go func() { _, e := io.Copy(server, client); ch <- e }()
 	go func() { _, e := io.Copy(client, server); ch <- e }()

@@ -1,0 +1,5 @@
+services:
+  helloworld:
+    image: strm/helloworld-http
+    ports:
+      - "80:5555"

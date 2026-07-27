@@ -18,7 +18,7 @@ func NewDummyService() *DummyService {
 
 const dummyPort = ":7777"
 
-func (d *DummyService) Start() (string, error) {
+func (d *DummyService) Start(ctx context.Context) (string, error) {
 	d.httpServer = &http.Server{
 		Addr: dummyPort,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
