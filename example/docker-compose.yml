@@ -1,5 +1,5 @@
 services:
-  helloworld:
+  app:
     image: strm/helloworld-http
     ports:
       - "5555:80"

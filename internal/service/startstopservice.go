@@ -2,13 +2,12 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net"
 	"os/exec"
 	"runtime"
 	"time"
-
-	"github.com/pkg/errors"
 )
 
 type StartStopService struct {
@@ -29,29 +28,34 @@ func NewStartStopService(up, down, target string) *StartStopService {
 }
 
 func (s *StartStopService) Start(ctx context.Context) (string, error) {
-	slog.Debug("starting service", "up", s.Up, "target", s.Target)
+	slog.Debug("starting service", "command", s.Up)
 	cmd := shellCommand(ctx, s.Up)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		slog.Debug("start command failed", "up", s.Up, "output", string(output), "error", err)
-		return "", errors.Wrap(err, "start command failed: "+string(output))
+		slog.Debug("command failed", "start", s.Up, "output", string(output), "error", err)
+		return "", fmt.Errorf("command failed: %s: %w", string(output), err)
 	}
-	slog.Debug("start command succeeded", "up", s.Up, "output", string(output))
-
+	slog.Debug("command succeeded", "start", s.Up, "output", string(output))
+	time.Sleep(time.Second)
 	if err := s.waitFor(ctx, true); err != nil {
-		slog.Debug("service did not become ready", "target", s.Target, "error", err)
-		return "", errors.Wrap(err, "service did not become ready")
+		return "", fmt.Errorf("service is not up: %w", err)
 	}
-	slog.Debug("service is ready", "target", s.Target)
-
 	return s.Target, nil
 }
 
 func (s *StartStopService) Stop(ctx context.Context) error {
+	slog.Debug("stopping service", "command", s.Down)
+
 	cmd := shellCommand(ctx, s.Down)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return errors.Wrap(err, "stop command failed: "+string(output))
+		return fmt.Errorf("stop command failed: %s: %w", string(output), err)
+	}
+	slog.Debug("command succeeded", "start", s.Up, "output", string(output))
+
+	if err := s.waitFor(ctx, false); err != nil {
+		slog.Debug("service did not go down", "target", s.Target, "error", err)
+		return fmt.Errorf("service did not go down: %w", err)
 	}
 	return nil
 }
@@ -64,26 +68,28 @@ func shellCommand(ctx context.Context, command string) *exec.Cmd {
 }
 
 func (s *StartStopService) waitFor(ctx context.Context, up bool) error {
-	ticker := time.NewTicker(1 * time.Second)
-	defer ticker.Stop()
-
 	for {
+		conn, err := net.DialTimeout("tcp", s.Target, 2*time.Second)
+		ready := err == nil
+		if conn != nil {
+			if err := conn.Close(); err != nil {
+				slog.Error("failed to close probe-connection", "error", err)
+			}
+		}
+		if up && ready == true {
+			slog.Debug("target is up", "target", s.Target)
+		} else if !up && ready == false {
+			slog.Debug("target is down", "target", s.Target)
+		} else {
+			slog.Debug("still waiting", "wanted", up, "got", ready)
+		}
+		if ready == up {
+			return nil
+		}
 		select {
 		case <-ctx.Done():
-			slog.Debug("waitFor timed out", "target", s.Target, "waiting_for_up", up)
-			return errors.New("timed out waiting for service")
-		case <-ticker.C:
-			slog.Debug("waitFor tick", "target", s.Target, "waiting_for_up", up)
-			conn, err := net.DialTimeout("tcp", s.Target, 2*time.Second)
-			ready := err == nil
-			if conn != nil {
-				conn.Close()
-			}
-			if ready == up {
-			slog.Debug("waitFor ready", "target", s.Target, "waiting_for_up", up)
-				return nil
-			}
-			slog.Debug("waitFor not ready yet", "target", s.Target, "waiting_for_up", up, "ready", ready)
+			return fmt.Errorf("timed out waiting for service")
+		case <-time.After(1 * time.Second):
 		}
 	}
 }

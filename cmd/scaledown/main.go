@@ -18,7 +18,6 @@ import (
 var logger *slog.Logger
 
 func main() {
-
 	port := flag.Int("port", 8888, "port to listen on (default: 8888)")
 	llmShutdown := flag.Bool("llm-shutdown", false, "Stop after 3s")
 	verbose := flag.Bool("v", false, "enable verbose logging")
@@ -37,60 +36,74 @@ func main() {
 		time.Duration(*timeout)*time.Second,
 	)
 
-	l, err := net.Listen("tcp", fmt.Sprintf(":%d", *port))
+	ctx := context.Background()
+	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", *port))
 	if err != nil {
 		slog.Error("failed to listen", "port", *port, "error", err)
 		os.Exit(1)
 	}
-	defer l.Close()
-
+	shutdown := func() {
+		slog.Info("shutting down")
+		if err := listener.Close(); err != nil {
+			slog.Error("failed to close listener", "error", err)
+		}
+		listener = nil
+	}
 	if *llmShutdown {
-		time.AfterFunc(3*time.Second, func() {
-			slog.Info("3 seconds elapsed, shutting down")
-			l.Close()
-		})
+		time.AfterFunc(3*time.Second, shutdown)
 	}
 
 	slog.Info("listening", "port", *port)
 
-	// graceful shutdown on SIGINT/SIGTERM
-	done := make(chan os.Signal, 1)
-	signal.Notify(done, syscall.SIGINT, syscall.SIGTERM)
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
-		value := <-done
-		slog.Info("received signal, shutting down", "signal", value)
-		l.Close()
+		<-sigs
+		shutdown()
 	}()
 
 	for {
-		client, err := l.Accept()
+		client, err := listener.Accept()
 		if err != nil {
-			return // listener closed
+			if listener != nil {
+				slog.Error("accept failed", "error", err)
+			}
+			return
 		}
 
-		target, err := scheduler.Connect(context.Background())
+		target, err := scheduler.Connect(ctx)
 		if err != nil {
 			slog.Debug("failed to start service", "error", err)
-			client.Close()
+			if err := client.Close(); err != nil {
+				slog.Error("failed to close client", "error", err)
+			}
 			continue
 		}
 
 		go func(conn net.Conn) {
 			proxyRequests(conn, target)
-			scheduler.Disconnect()
+			scheduler.Disconnect(ctx)
 		}(client)
 	}
 }
 
 func proxyRequests(client net.Conn, target string) {
-	defer client.Close()
+	defer func() {
+		if err := client.Close(); err != nil {
+			slog.Error("failed to close client", "error", err)
+		}
+	}()
 
 	server, err := net.Dial("tcp", target)
 	if err != nil {
 		slog.Error("failed to connect", "target", target, "error", err)
 		return
 	}
-	defer server.Close()
+	defer func() {
+		if err := server.Close(); err != nil {
+			slog.Error("failed to close server", "error", err)
+		}
+	}()
 
 	slog.Debug("proxying", "client", client.RemoteAddr(), "server", server.RemoteAddr())
 

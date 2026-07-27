@@ -8,12 +8,15 @@ import (
 )
 
 type Scheduler struct {
-	mutex     sync.Mutex
-	timeout   time.Duration
-	service   Service
+	mutex sync.Mutex
+	// Time to wait stopping the service after nobody is using it
+	timeout time.Duration
+	service Service
+	// Port and optional hostname
 	target    string
-	stopTimer *time.Timer
-	count     int
+	idleTimer *time.Timer
+	// Number of active connections
+	count int
 }
 
 func NewScheduler(s Service, timeout time.Duration) *Scheduler {
@@ -24,12 +27,11 @@ func (s *Scheduler) Connect(ctx context.Context) (string, error) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
-	s.count++
-	slog.Debug("connected", "connections", s.count)
+	slog.Debug("guest connected", "connections", s.count)
 
-	if s.stopTimer != nil {
-		s.stopTimer.Stop()
-		s.stopTimer = nil
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+		s.idleTimer = nil
 	}
 
 	if s.target != "" {
@@ -38,31 +40,41 @@ func (s *Scheduler) Connect(ctx context.Context) (string, error) {
 	var err error
 	slog.Debug("starting")
 
-	s.target, err = s.service.Start(ctx)
+	timeout, cancel := context.WithTimeout(ctx, 30*time.Second)
+	s.target, err = s.service.Start(timeout)
+	cancel()
 	if err != nil {
 		return "", err
 	}
+	s.count++
 	slog.Info("started", "target", s.target)
 	return s.target, nil
 }
 
-func (s *Scheduler) Disconnect() {
+func (s *Scheduler) Disconnect(ctx context.Context) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 	s.count--
-	slog.Debug("disconnected", "connections", s.count)
+	if s.count < 0 {
+		s.count = 0
+	}
+	slog.Debug("guest disconnected", "connections", s.count)
 
 	if s.count == 0 {
 		slog.Debug("idle")
-		if s.stopTimer != nil {
+		if s.idleTimer != nil {
 			panic("another stopTimer was active")
 		}
-		s.stopTimer = time.AfterFunc(s.timeout, func() {
+		s.idleTimer = time.AfterFunc(s.timeout, func() {
 			s.mutex.Lock()
 			defer s.mutex.Unlock()
 			slog.Debug("stopping")
 
-			_ = s.service.Stop(context.Background())
+			timeout, cancel := context.WithTimeout(ctx, 30*time.Second)
+			if err := s.service.Stop(timeout); err != nil {
+				slog.Error("failed to stop service", "error", err)
+			}
+			cancel()
 			s.target = ""
 			slog.Info("stopped")
 		})
