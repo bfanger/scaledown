@@ -15,16 +15,21 @@ import (
 	"github.com/bfanger/scaledown/internal/service"
 )
 
-var logger *slog.Logger
+var (
+	logger  *slog.Logger
+	quiting bool
+)
 
 func main() {
 	port := flag.Int("port", 8888, "port to listen on (default: 8888)")
-	llmShutdown := flag.Bool("llm-shutdown", false, "Stop after 3s")
-	verbose := flag.Bool("v", false, "enable verbose logging")
+	target := flag.String("target", "", "target address to connect to (e.g. localhost:7777)")
 	timeout := flag.Int("timeout", 300, "idle timeout in seconds (default: 300)")
+
 	start := flag.String("start", "", "command to start the service")
 	stop := flag.String("stop", "", "command to stop the service")
-	target := flag.String("target", "", "target address to connect to (e.g. localhost:7777)")
+
+	verbose := flag.Bool("v", false, "enable verbose logging")
+	autoQuit := flag.Bool("llm-autoquit", false, "Stop after 3s")
 	flag.Parse()
 
 	if *verbose {
@@ -36,6 +41,7 @@ func main() {
 		time.Duration(*timeout)*time.Second,
 	)
 
+	quit := make(chan bool)
 	ctx := context.Background()
 	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", *port))
 	if err != nil {
@@ -43,13 +49,20 @@ func main() {
 		os.Exit(1)
 	}
 	shutdown := func() {
+		quiting = true
 		slog.Info("shutting down")
 		if err := listener.Close(); err != nil {
 			slog.Error("failed to close listener", "error", err)
 		}
+
+		if err := scheduler.StopService(ctx); err != nil {
+			slog.Error("failed to stop service", "error", err)
+		}
+
 		listener = nil
+		quit <- true
 	}
-	if *llmShutdown {
+	if *autoQuit {
 		time.AfterFunc(3*time.Second, shutdown)
 	}
 
@@ -65,7 +78,9 @@ func main() {
 	for {
 		client, err := listener.Accept()
 		if err != nil {
-			if listener != nil {
+			if quiting {
+				<-quit
+			} else {
 				slog.Error("accept failed", "error", err)
 			}
 			return

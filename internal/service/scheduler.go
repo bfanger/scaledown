@@ -66,17 +66,30 @@ func (s *Scheduler) Disconnect(ctx context.Context) {
 			panic("another stopTimer was active")
 		}
 		s.idleTimer = time.AfterFunc(s.timeout, func() {
-			s.mutex.Lock()
-			defer s.mutex.Unlock()
-			slog.Debug("stopping")
-
-			timeout, cancel := context.WithTimeout(ctx, 30*time.Second)
-			if err := s.service.Stop(timeout); err != nil {
+			if err := s.StopService(ctx); err != nil {
 				slog.Error("failed to stop service", "error", err)
 			}
-			cancel()
-			s.target = ""
-			slog.Info("stopped")
 		})
 	}
+}
+
+func (s *Scheduler) StopService(ctx context.Context) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	slog.Debug("stopping")
+
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+		s.idleTimer = nil
+	}
+
+	timeout, cancel := context.WithTimeout(ctx, 30*time.Second)
+	err := s.service.Stop(timeout)
+	cancel()
+	if err != nil {
+		return err
+	}
+	s.target = ""
+	slog.Info("stopped")
+	return nil
 }
