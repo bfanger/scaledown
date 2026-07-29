@@ -16,15 +16,21 @@ type StartStopService struct {
 	Target string
 }
 
-func NewStartStopService(up, down, target string) *StartStopService {
-	if up == "" || down == "" || target == "" {
-		panic("start, stop and target must not be empty")
+func NewStartStopService(up, down, target string) (*StartStopService, error) {
+	if up == "" {
+		return nil, fmt.Errorf("start command must not be empty")
+	}
+	if down == "" {
+		return nil, fmt.Errorf("stop command must not be empty")
+	}
+	if target == "" {
+		return nil, fmt.Errorf("target address must not be empty")
 	}
 	return &StartStopService{
 		Up:     up,
 		Down:   down,
 		Target: target,
-	}
+	}, nil
 }
 
 func (s *StartStopService) Start(ctx context.Context) (string, error) {
@@ -51,7 +57,7 @@ func (s *StartStopService) Stop(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("stop command failed: %s: %w", string(output), err)
 	}
-	slog.Debug("command succeeded", "start", s.Up, "output", string(output))
+	slog.Debug("command succeeded", "stop", s.Down, "output", string(output))
 
 	if err := s.waitFor(ctx, false); err != nil {
 		slog.Debug("service did not go down", "target", s.Target, "error", err)

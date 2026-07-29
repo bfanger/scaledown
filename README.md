@@ -3,10 +3,12 @@
 A TCP proxy with **scale-to-zero** service lifecycle management.
 Starts a service on the first incoming connection and shuts it down after an idle timeout, keeping resources free when no clients are connected.
 
-| Pros                                                                                                 | Cons                                                                                                                                                            |
-| ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ✅ More resources available for other processes                                                      | 👎 **Cold start delay**: First request to wake a server up takes longer                                                                                         |
-| ✅ Allows running many services that are infrequently used that would otherwise not fit into memory. | 👎 **Under provisioning**: The system might run out of resources when multiple scaledown services are activated at the same time, causing slowdowns or crashes. |
+| Pros                                                                                                | Cons                                                                                                                                                           |
+| --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ✅ More resources available for other processes                                                     | 👎 **Cold start delay**: First request to wake a server up takes longer                                                                                        |
+| ✅ Allows running many services that are infrequently used that would otherwise not fit into memory | 👎 **Under provisioning**: The system might run out of resources when multiple scaledown services are activated at the same time, causing slowdowns or crashes |
+
+| ✅ If a app memory usage increases over time (memoryleak or in-memory caching) restarting when idle will free that memory
 
 ## Installation
 

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 
 var (
 	logger  *slog.Logger
-	quiting bool
+	quiting atomic.Bool
 )
 
 func main() {
@@ -30,14 +31,28 @@ func main() {
 
 	verbose := flag.Bool("v", false, "enable verbose logging")
 	autoQuit := flag.Bool("llm-autoquit", false, "Stop after 3s")
+	flag.Usage = func() {
+		fmt.Fprintf(os.Stderr, "Usage of %s:\n", os.Args[0])
+		flag.PrintDefaults()
+	}
 	flag.Parse()
 
 	if *verbose {
 		logger = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		slog.SetDefault(logger)
 	}
+	if *target == "" || *start == "" || *stop == "" {
+		fmt.Fprintf(os.Stderr, "error: -target, -start, and -stop are required\n")
+		flag.Usage()
+		os.Exit(1)
+	}
+	startStop, err := service.NewStartStopService(*start, *stop, *target)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %s\n", err)
+		os.Exit(1)
+	}
 	scheduler := service.NewScheduler(
-		service.NewStartStopService(*start, *stop, *target),
+		startStop,
 		time.Duration(*timeout)*time.Second,
 	)
 
@@ -49,7 +64,7 @@ func main() {
 		os.Exit(1)
 	}
 	shutdown := func() {
-		quiting = true
+		quiting.Store(true)
 		slog.Info("shutting down")
 		if err := listener.Close(); err != nil {
 			slog.Error("failed to close listener", "error", err)
@@ -58,15 +73,11 @@ func main() {
 		if err := scheduler.StopService(ctx); err != nil {
 			slog.Error("failed to stop service", "error", err)
 		}
-
-		listener = nil
 		quit <- true
 	}
 	if *autoQuit {
 		time.AfterFunc(3*time.Second, shutdown)
 	}
-
-	slog.Info("listening", "port", *port)
 
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
@@ -75,10 +86,12 @@ func main() {
 		shutdown()
 	}()
 
+	slog.Info("listening", "port", *port)
+
 	for {
 		client, err := listener.Accept()
 		if err != nil {
-			if quiting {
+			if quiting.Load() {
 				<-quit
 			} else {
 				slog.Error("accept failed", "error", err)
@@ -86,32 +99,33 @@ func main() {
 			return
 		}
 
-		target, err := scheduler.Connect(ctx)
+		address, err := scheduler.Connect(ctx)
 		if err != nil {
 			slog.Debug("failed to start service", "error", err)
 			if err := client.Close(); err != nil {
 				slog.Error("failed to close client", "error", err)
 			}
+			scheduler.Disconnect(ctx)
 			continue
 		}
 
 		go func(conn net.Conn) {
-			proxyRequests(conn, target)
+			proxyRequests(conn, address)
 			scheduler.Disconnect(ctx)
 		}(client)
 	}
 }
 
-func proxyRequests(client net.Conn, target string) {
+func proxyRequests(conn net.Conn, address string) {
 	defer func() {
-		if err := client.Close(); err != nil {
+		if err := conn.Close(); err != nil {
 			slog.Error("failed to close client", "error", err)
 		}
 	}()
 
-	server, err := net.Dial("tcp", target)
+	server, err := net.Dial("tcp", address)
 	if err != nil {
-		slog.Error("failed to connect", "target", target, "error", err)
+		slog.Error("failed to connect", "target", address, "error", err)
 		return
 	}
 	defer func() {
@@ -120,11 +134,11 @@ func proxyRequests(client net.Conn, target string) {
 		}
 	}()
 
-	slog.Debug("proxying", "client", client.RemoteAddr(), "server", server.RemoteAddr())
+	slog.Debug("proxying", "from", conn.RemoteAddr(), "to", server.RemoteAddr())
 
 	ch := make(chan error, 2)
-	go func() { _, e := io.Copy(server, client); ch <- e }()
-	go func() { _, e := io.Copy(client, server); ch <- e }()
+	go func() { _, e := io.Copy(server, conn); ch <- e }()
+	go func() { _, e := io.Copy(conn, server); ch <- e }()
 
 	err = <-ch
 	if err != nil && err != io.EOF {
